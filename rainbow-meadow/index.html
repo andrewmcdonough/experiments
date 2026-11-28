@@ -50,6 +50,13 @@
     const MAX_FALL_SPEED = 14;
     const RUN_SPEED = 4.5;
     const RUN_ACCEL = 0.6;
+    // Keeps the pair together: whoever is behind runs faster and whoever is ahead runs slower
+    const CATCH_UP_STRENGTH = 0.2; // at most 20% faster or slower
+    const CATCH_UP_DISTANCE = 300; // gap at which the catch-up is at full strength
+    // Each player's speed also wanders randomly within ±10%, so nobody is always in front
+    const SPEED_WANDER = 0.1;
+    const SPEED_WANDER_MIN_FRAMES = 120;
+    const SPEED_WANDER_MAX_FRAMES = 240;
     const COYOTE_FRAMES = 6; // can still jump just after walking off a ledge
     const JUMP_BUFFER_FRAMES = 8; // a jump pressed just before landing still counts
     const SPRITE_SCALE = 0.5; // sprites are drawn at half size so they stay sharp on retina screens
@@ -145,6 +152,7 @@
         onGround: true, facing: 1, walked: 0, squash: 0,
         coyote: 0, jumpBuffer: 0, jumpWasHeld: false,
         score: 0, gamepad: null,
+        wander: 1, wanderTarget: 1, wanderFrames: 0,
       };
     }
 
@@ -316,12 +324,27 @@
     }
 
     // --- Update ---
+    function speedFactor(p) {
+      // Drift gently towards a new random target every few seconds
+      if (--p.wanderFrames <= 0) {
+        p.wanderTarget = 1 + (Math.random() * 2 - 1) * SPEED_WANDER;
+        p.wanderFrames = SPEED_WANDER_MIN_FRAMES + Math.random() * (SPEED_WANDER_MAX_FRAMES - SPEED_WANDER_MIN_FRAMES);
+      }
+      p.wander += (p.wanderTarget - p.wander) * 0.02;
+
+      const others = players.filter(other => other !== p);
+      const othersX = others.reduce((sum, other) => sum + other.x, 0) / others.length;
+      const lead = Math.max(-1, Math.min(1, (p.x - othersX) / CATCH_UP_DISTANCE));
+      return p.wander * (1 - lead * CATCH_UP_STRENGTH);
+    }
+
     function updatePlayer(p) {
       const input = readInput(p);
       if (input.left || input.right || input.jump) hintEl.style.opacity = 0;
 
       // Running
-      const target = (input.right ? RUN_SPEED : 0) - (input.left ? RUN_SPEED : 0);
+      const runSpeed = RUN_SPEED * speedFactor(p);
+      const target = (input.right ? runSpeed : 0) - (input.left ? runSpeed : 0);
       p.vx += Math.max(-RUN_ACCEL, Math.min(RUN_ACCEL, target - p.vx));
       if (target !== 0) p.facing = Math.sign(target);
 
