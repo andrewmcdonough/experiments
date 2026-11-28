@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Simple Snake</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%; height: 100%;
+      overflow: hidden;
+      background: #2E7D32;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      touch-action: none;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+    #hint {
+      position: absolute;
+      top: 35%; left: 0; width: 100%;
+      padding: 0 16px;
+      text-align: center;
+      font-size: 1.8rem;
+      color: #fff;
+      text-shadow: 2px 2px 0 #333;
+      pointer-events: none;
+      transition: opacity 1s;
+    }
+    #hint small { display: block; font-size: 1.1rem; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hint">🐍 Press a button on a controller to join!<small>Keyboard: W A S D and ← ↑ → ↓</small></div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const hintEl = document.getElementById('hint');
+
+    // --- Constants ---
+    const COLS = 32;
+    const ROWS = 18;
+    const MOVE_MS = 150; // time between snake steps
+    const START_LENGTH = 4;
+    const GROW_PER_FOOD = 1; // snakes only grow a little each time they eat
+    const MIN_FOOD = 1;
+    const MAX_FOOD = 4;
+    const MAX_QUEUED_TURNS = 2; // lets quick double-taps like up-then-left both count
+    const STICK_DEADZONE = 0.5;
+    const GAMEPAD_UP = 12;
+    const GAMEPAD_DOWN = 13;
+    const GAMEPAD_LEFT = 14;
+    const GAMEPAD_RIGHT = 15;
+
+    const FOODS = ['🍎', '🍓', '🍌', '🍇', '🍒', '🍉', '🍑', '🍊', '🍐', '🫐'];
+    const DIRS = {
+      up: { x: 0, y: -1 },
+      down: { x: 0, y: 1 },
+      left: { x: -1, y: 0 },
+      right: { x: 1, y: 0 },
+    };
+    const OPPOSITE = { up: 'down', down: 'up', left: 'right', right: 'left' };
+
+    // --- Sound ---
+    // Notes are [frequency Hz, start s, length s], with an optional fourth value
+    // to glide the pitch to by the end of the note. Each snake has its own chirp
+    // so everyone can hear who ate.
+    const EAT_SOUNDS = [
+      { wave: 'triangle', notes: [[660, 0, 0.12], [990, 0.08, 0.2]] },
+      { wave: 'sine',     notes: [[440, 0, 0.12, 660], [880, 0.1, 0.2]] },
+      { wave: 'square',   notes: [[523, 0, 0.08], [784, 0.07, 0.15]], volume: 0.06 },
+      { wave: 'sine',     notes: [[330, 0, 0.15, 500], [660, 0.12, 0.25]] },
+    ];
+    const SOUND_VOLUME = 0.15;
+    let audio = null;
+
+    // Browsers only allow sound after the player has pressed something
+    function unlockAudio() {
+      if (!audio) audio = new AudioContext();
+      if (audio.state === 'suspended') audio.resume();
+    }
+
+    function playSound(sound) {
+      if (!audio || !sound) return;
+      const now = audio.currentTime;
+      const volume = sound.volume ?? SOUND_VOLUME;
+      sound.notes.forEach(([freq, start, length, glideTo]) => {
+        const osc = audio.createOscillator();
+        const gain = audio.createGain();
+        const t = now + start;
+        osc.type = sound.wave;
+        osc.frequency.setValueAtTime(freq, t);
+        if (glideTo) osc.frequency.exponentialRampToValueAtTime(glideTo, t + length);
+        // Quick fade in, then a bell-like decay
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(volume, t + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + length);
+        osc.connect(gain).connect(audio.destination);
+        osc.start(t);
+        osc.stop(t + length);
+      });
+    }
+
+    // --- Snakes ---
+    function makeSnake(colour, stripe, x, y, facing, keys) {
+      const back = DIRS[OPPOSITE[facing]];
+      const body = [];
+      for (let i = 0; i < START_LENGTH; i++) body.push({ x: x + back.x * i, y: y + back.y * i });
+      // A snake sits still until its player first presses a direction
+      return {
+        colour, stripe, keys, body, facing,
+        moving: false, queue: [], grow: 0,
+        score: 0, gamepad: null, gulp: 0, lastPadDir: null,
+      };
+    }
+
+    // Snake 1 is on WASD and snake 2 on the arrows; controllers take snakes in order,
+    // and snakes 3 and 4 only appear once a third and fourth controller join
+    const snakes = [
+      makeSnake('#FF5FA2', '#FFB3D1', 4, 3, 'right', { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD' }),
+      makeSnake('#4FC3F7', '#B3E5FC', COLS - 5, ROWS - 4, 'left', { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' }),
+      makeSnake('#FFCA28', '#FFF1B8', COLS - 5, 3, 'left', {}),
+      makeSnake('#AB7BFF', '#DCCBFF', 4, ROWS - 4, 'right', {}),
+    ];
+    const KEYBOARD_SNAKES = 2;
+    let activeCount = KEYBOARD_SNAKES;
+    const activeSnakes = () => snakes.slice(0, activeCount);
+
+    function turn(snake, dir) {
+      if (!snake.moving) {
+        // The first press can go any way at all
+        snake.moving = true;
+        snake.facing = dir;
+        snake.queue = [];
+        hintEl.style.opacity = 0;
+        return;
+      }
+      const last = snake.queue.length ? snake.queue[snake.queue.length - 1] : snake.facing;
+      if (dir === last || dir === OPPOSITE[last] || snake.queue.length >= MAX_QUEUED_TURNS) return;
+      snake.queue.push(dir);
+    }
+
+    // --- Food ---
+    let foods = [];
+    let foodTarget = MIN_FOOD;
+
+    const randInt = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
+    const pick = list => list[Math.floor(Math.random() * list.length)];
+
+    function cellTaken(x, y) {
+      return foods.some(f => f.x === x && f.y === y) ||
+        activeSnakes().some(s => s.body.some(b => b.x === x && b.y === y));
+    }
+
+    function addFood() {
+      for (let tries = 0; tries < 200; tries++) {
+        const x = randInt(0, COLS - 1);
+        const y = randInt(0, ROWS - 1);
+        if (cellTaken(x, y)) continue;
+        foods.push({ x, y, emoji: pick(FOODS), age: 0 });
+        return;
+      }
+    }
+
+    // There are always between one and four things to eat, and how many changes as they're eaten
+    function topUpFood() {
+      while (foods.length < foodTarget) addFood();
+    }
+
+    // --- Effects ---
+    let particles = [];
+    let popups = [];
+
+    function eatEffect(snake, food) {
+      for (let i = 0; i < 14; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 0.04 + Math.random() * 0.08;
+        particles.push({
+          x: food.x + 0.5, y: food.y + 0.5,
+          vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+          life: 1, colour: i % 2 ? snake.colour : snake.stripe,
+        });
+      }
+      popups.push({ x: food.x + 0.5, y: food.y + 0.5, emoji: food.emoji, colour: snake.colour, life: 1 });
+      snake.gulp = 1;
+    }
+
+    // --- Update ---
+    function step() {
+      for (const [index, snake] of activeSnakes().entries()) {
+        if (!snake.moving) continue;
+        if (snake.queue.length) snake.facing = snake.queue.shift();
+        const d = DIRS[snake.facing];
+        const head = snake.body[0];
+        // Nobody can crash: the edges wrap round and snakes slide over each other
+        const next = { x: (head.x + d.x + COLS) % COLS, y: (head.y + d.y + ROWS) % ROWS };
+        snake.body.unshift(next);
+        if (snake.grow > 0) snake.grow--;
+        else snake.body.pop();
+
+        const eaten = foods.find(f => f.x === next.x && f.y === next.y);
+        if (eaten) {
+          foods = foods.filter(f => f !== eaten);
+          snake.score++;
+          snake.grow += GROW_PER_FOOD;
+          eatEffect(snake, eaten);
+          playSound(EAT_SOUNDS[index]);
+          foodTarget = randInt(MIN_FOOD, MAX_FOOD);
+          topUpFood();
+        }
+      }
+    }
+
+    function updateEffects(dt) {
+      const k = dt / 16.67;
+      particles.forEach(p => {
+        p.x += p.vx * k;
+        p.y += p.vy * k;
+        p.life -= 0.03 * k;
+      });
+      particles = particles.filter(p => p.life > 0);
+      popups.forEach(p => {
+        p.y -= 0.02 * k;
+        p.life -= 0.025 * k;
+      });
+      popups = popups.filter(p => p.life > 0);
+      foods.forEach(f => f.age += dt);
+      snakes.forEach(s => s.gulp = Math.max(0, s.gulp - 0.06 * k));
+    }
+
+    // --- Input ---
+    window.addEventListener('keydown', (e) => {
+      for (const snake of activeSnakes()) {
+        const dir = Object.keys(snake.keys).find(d => snake.keys[d] === e.code);
+        if (!dir) continue;
+        e.preventDefault();
+        unlockAudio();
+        turn(snake, dir);
+      }
+    });
+
+    function padDirection(pad) {
+      const b = i => !!pad.buttons[i]?.pressed;
+      if (b(GAMEPAD_UP)) return 'up';
+      if (b(GAMEPAD_DOWN)) return 'down';
+      if (b(GAMEPAD_LEFT)) return 'left';
+      if (b(GAMEPAD_RIGHT)) return 'right';
+      const x = pad.axes[0] ?? 0;
+      const y = pad.axes[1] ?? 0;
+      if (Math.max(Math.abs(x), Math.abs(y)) < STICK_DEADZONE) return null;
+      if (Math.abs(x) > Math.abs(y)) return x > 0 ? 'right' : 'left';
+      return y > 0 ? 'down' : 'up';
+    }
+
+    // Controllers join on any button press (browsers hide them until then anyway),
+    // taking the next snake without a controller
+    function pollGamepads() {
+      for (const pad of navigator.getGamepads()) {
+        if (!pad) continue;
+        let snake = snakes.find(s => s.gamepad === pad.index);
+        if (!snake) {
+          const pressed = pad.buttons.some(btn => btn.pressed) || padDirection(pad);
+          snake = pressed && snakes.find(s => s.gamepad === null);
+          if (!snake) continue;
+          snake.gamepad = pad.index;
+          activeCount = Math.max(activeCount, snakes.indexOf(snake) + 1);
+          unlockAudio();
+          hintEl.style.opacity = 0;
+          topUpFood();
+        }
+        // Only a change of direction counts, so holding the stick doesn't fill the queue
+        const dir = padDirection(pad);
+        if (dir && dir !== snake.lastPadDir) turn(snake, dir);
+        snake.lastPadDir = dir;
+      }
+    }
+
+    window.addEventListener('gamepaddisconnected', (e) => {
+      const snake = snakes.find(s => s.gamepad === e.gamepad.index);
+      if (snake) snake.gamepad = null;
+    });
+
+    // --- Drawing ---
+    let cell = 30;
+    let boardX = 0;
+    let boardY = 0;
+
+    function resize() {
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.round(window.innerWidth * dpr);
+      canvas.height = Math.round(window.innerHeight * dpr);
+      cell = Math.min(canvas.width / COLS, canvas.height / ROWS);
+      boardX = (canvas.width - cell * COLS) / 2;
+      boardY = (canvas.height - cell * ROWS) / 2;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    const px = x => boardX + x * cell;
+    const py = y => boardY + y * cell;
+
+    function drawBoard() {
+      ctx.fillStyle = '#2E7D32';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          ctx.fillStyle = (x + y) % 2 ? '#8BC34A' : '#9CCC65';
+          ctx.fillRect(px(x), py(y), cell + 1, cell + 1);
+        }
+      }
+    }
+
+    function drawFood(time) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const f of foods) {
+        const pop = Math.min(1, f.age / 250); // grows in when it appears
+        const bob = 1 + Math.sin(time / 300 + f.x + f.y) * 0.06;
+        ctx.font = `${cell * 0.85 * pop * bob}px serif`;
+        ctx.fillText(f.emoji, px(f.x + 0.5), py(f.y + 0.55));
+      }
+    }
+
+    function drawSnake(snake) {
+      const body = snake.body;
+      // Joins between neighbouring segments, skipped where the snake wraps round an edge
+      ctx.lineCap = 'round';
+      ctx.lineWidth = cell * 0.7;
+      for (let i = body.length - 1; i > 0; i--) {
+        const a = body[i];
+        const b = body[i - 1];
+        if (Math.abs(a.x - b.x) + Math.abs(a.y - b.y) !== 1) continue;
+        ctx.strokeStyle = i % 2 ? snake.colour : snake.stripe;
+        ctx.beginPath();
+        ctx.moveTo(px(a.x + 0.5), py(a.y + 0.5));
+        ctx.lineTo(px(b.x + 0.5), py(b.y + 0.5));
+        ctx.stroke();
+      }
+      for (let i = body.length - 1; i > 0; i--) {
+        const seg = body[i];
+        ctx.fillStyle = i % 2 ? snake.colour : snake.stripe;
+        ctx.beginPath();
+        ctx.arc(px(seg.x + 0.5), py(seg.y + 0.5), cell * 0.38, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Head, which bulges for a moment after eating
+      const head = body[0];
+      const hx = px(head.x + 0.5);
+      const hy = py(head.y + 0.5);
+      const d = DIRS[snake.facing];
+      ctx.fillStyle = snake.colour;
+      ctx.beginPath();
+      ctx.arc(hx, hy, cell * (0.48 + snake.gulp * 0.15), 0, Math.PI * 2);
+      ctx.fill();
+      for (const side of [-1, 1]) {
+        const ex = hx + d.x * cell * 0.15 + d.y * side * cell * 0.2;
+        const ey = hy + d.y * cell * 0.15 - d.x * side * cell * 0.2;
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(ex, ey, cell * 0.13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#222';
+        ctx.beginPath();
+        ctx.arc(ex + d.x * cell * 0.05, ey + d.y * cell * 0.05, cell * 0.07, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawEffects() {
+      for (const p of particles) {
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.fillStyle = p.colour;
+        ctx.beginPath();
+        ctx.arc(px(p.x), py(p.y), cell * 0.14 * p.life + 1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const p of popups) {
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.font = `${cell * (0.85 + (1 - p.life) * 0.8)}px serif`;
+        ctx.fillText(p.emoji, px(p.x), py(p.y));
+        ctx.font = `bold ${cell * 0.7}px 'Segoe UI', sans-serif`;
+        ctx.fillStyle = p.colour;
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = cell * 0.12;
+        ctx.strokeText('+1', px(p.x + 0.9), py(p.y - 0.6));
+        ctx.fillText('+1', px(p.x + 0.9), py(p.y - 0.6));
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // One score in each corner, in the snake's colour
+    function drawScores() {
+      const corners = [['left', 'top'], ['right', 'bottom'], ['right', 'top'], ['left', 'bottom']];
+      const size = cell * 0.9;
+      ctx.font = `bold ${size}px 'Segoe UI', sans-serif`;
+      ctx.textBaseline = 'middle';
+      activeSnakes().forEach((snake, i) => {
+        const [h, v] = corners[i];
+        const label = `${snake.score}${snake.gamepad !== null ? ' 🎮' : ''}`;
+        const w = ctx.measureText(label).width + size * 1.6;
+        const hgt = size * 1.4;
+        const margin = cell * 0.3;
+        const x = h === 'left' ? boardX + margin : boardX + cell * COLS - margin - w;
+        const y = v === 'top' ? boardY + margin : boardY + cell * ROWS - margin - hgt;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, hgt, hgt / 2);
+        ctx.fill();
+        ctx.fillStyle = snake.colour;
+        ctx.beginPath();
+        ctx.arc(x + size * 0.75, y + hgt / 2, size * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#333';
+        ctx.textAlign = 'left';
+        ctx.fillText(label, x + size * 1.3, y + hgt / 2);
+      });
+    }
+
+    function draw(time) {
+      drawBoard();
+      drawFood(time);
+      activeSnakes().forEach(drawSnake);
+      drawEffects();
+      drawScores();
+    }
+
+    // --- Loop ---
+    let lastTime = null;
+    let stepTimer = 0;
+
+    function loop(time) {
+      const dt = lastTime === null ? 0 : Math.min(100, time - lastTime);
+      lastTime = time;
+      pollGamepads();
+      stepTimer += dt;
+      while (stepTimer >= MOVE_MS) {
+        stepTimer -= MOVE_MS;
+        step();
+      }
+      updateEffects(dt);
+      draw(time);
+      requestAnimationFrame(loop);
+    }
+
+    foodTarget = randInt(MIN_FOOD, MAX_FOOD);
+    topUpFood();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
