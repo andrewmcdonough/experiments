@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Unicorn Runners</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%; height: 100%;
+      overflow: hidden;
+      background: #87CEEB;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      touch-action: none;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+    #hint {
+      position: absolute;
+      top: 22%; left: 0; width: 100%;
+      padding: 0 16px;
+      text-align: center;
+      font-size: 1.8rem;
+      color: #fff;
+      text-shadow: 2px 2px 0 #333;
+      pointer-events: none;
+      transition: opacity 1s;
+    }
+    #hint small { display: block; font-size: 1.1rem; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hint">🦄 Press a button on a controller to join!<small>Keyboard: A D to move, W to jump · ← → to move, ↑ to jump</small></div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const hintEl = document.getElementById('hint');
+
+    // --- Constants (world units: one lane is one unit wide) ---
+    const STEP_MS = 1000 / 60; // fixed update rate, so 120Hz screens don't run double speed
+    const LANES = 8;
+    const RUN_SPEED = 0.07; // how fast the course comes towards the unicorns
+    const CREEP_SPEED = 0.003; // unicorns slowly edge forward up the track...
+    const MAX_AHEAD = 8; // ...as far as this
+    const RETURN_SPEED = 0.2; // and bumping into something slides them back to the start
+    const LANE_EASE = 0.25; // how quickly a unicorn slides into its new lane
+    const JUMP_SPEED = 0.16;
+    const GRAVITY = 0.008;
+    const DIZZY_FRAMES = 60; // bumping into something only makes a unicorn dizzy for a moment
+    const Z_FAR = 40; // how far ahead things appear
+    const ROW_SPACING = 3; // distance between rows of prizes and obstacles
+    const SCENERY_SPACING = 1.2;
+    const CAM_BACK = 3; // camera distance behind the unicorns
+    const CAM_HEIGHT = 2.5;
+    const OBSTACLE_HEIGHT = 0.6; // unicorns higher than this sail over obstacles
+    const HIGH_PRIZE_REACH = 0.7; // and need to be higher than this to reach floating prizes
+    const HIT_WIDTH = 0.55;
+    const STICK_DEADZONE = 0.5;
+    const GAMEPAD_A = 0;
+    const GAMEPAD_UP = 12;
+    const GAMEPAD_LEFT = 14;
+    const GAMEPAD_RIGHT = 15;
+
+    const PRIZES = ['⭐', '💎', '🍭', '🧁', '🍓', '💖', '🌸'];
+    const RARE_PRIZES = ['🌈', '🦄'];
+    const OBSTACLES = ['🪵', '🪨'];
+    const SCENERY = ['🌳', '🌳', '🌲', '🌷', '🌻', '🍄', '🌼'];
+    const LANE_COLOURS = ['#FFB3BA', '#FFD8B1', '#FFF5BA', '#C9F2C7', '#BAE1FF', '#C7CEFF', '#E3C7FF', '#FFC7EC'];
+
+    // --- Sound ---
+    // Notes are [frequency Hz, start s, length s], with an optional fourth value
+    // to glide the pitch to by the end of the note.
+    const SOUNDS = {
+      '⭐': { wave: 'triangle', notes: [[1568, 0, 0.15], [2093, 0.06, 0.15], [2637, 0.12, 0.3]] },
+      '💎': { wave: 'sine',     notes: [[1319, 0, 0.12], [1976, 0.08, 0.3]] },
+      '🍭': { wave: 'sine',     notes: [[400, 0, 0.35, 1200]] },
+      '🧁': { wave: 'square',   notes: [[523, 0, 0.08], [784, 0.08, 0.08], [1047, 0.16, 0.12]], volume: 0.07 },
+      '🍓': { wave: 'square',   notes: [[600, 0, 0.1, 900]], volume: 0.07 },
+      '💖': { wave: 'sine',     notes: [[659, 0, 0.2], [880, 0.15, 0.4]] },
+      '🌸': { wave: 'triangle', notes: [[880, 0, 0.3], [1319, 0.1, 0.5]] },
+      '🌈': { wave: 'sine',     notes: [[523, 0, 0.3], [659, 0.07, 0.3], [784, 0.14, 0.3], [1047, 0.21, 0.3], [1319, 0.28, 0.5], [1568, 0.35, 0.6]] },
+      '🦄': { wave: 'sine',     notes: [[600, 0, 0.4, 1600], [1568, 0.3, 0.2], [2093, 0.38, 0.4]] },
+    };
+    const JUMP_SOUND = { wave: 'sine', volume: 0.06, notes: [[300, 0, 0.15, 600]] };
+    const BONK_SOUND = { wave: 'triangle', volume: 0.12, notes: [[220, 0, 0.25, 110]] };
+    const SOUND_VOLUME = 0.15;
+    let audio = null;
+
+    // Browsers only allow sound after the player has pressed something
+    function unlockAudio() {
+      if (!audio) audio = new AudioContext();
+      if (audio.state === 'suspended') audio.resume();
+    }
+
+    function playSound(sound) {
+      if (!audio || !sound) return;
+      const now = audio.currentTime;
+      const volume = sound.volume ?? SOUND_VOLUME;
+      sound.notes.forEach(([freq, start, length, glideTo]) => {
+        const osc = audio.createOscillator();
+        const gain = audio.createGain();
+        const t = now + start;
+        osc.type = sound.wave;
+        osc.frequency.setValueAtTime(freq, t);
+        if (glideTo) osc.frequency.exponentialRampToValueAtTime(glideTo, t + length);
+        // Quick fade in, then a bell-like decay
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(volume, t + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + length);
+        osc.connect(gain).connect(audio.destination);
+        osc.start(t);
+        osc.stop(t + length);
+      });
+    }
+
+    // --- Unicorns ---
+    const laneX = lane => lane - (LANES - 1) / 2;
+
+    function makeUnicorn(coat, mane, lane, keys) {
+      return {
+        coat, mane, keys, lane,
+        x: laneX(lane), y: 0, vy: 0, z: 0, prevZ: 0, returning: false,
+        jumpWasHeld: false, moveWasHeld: null,
+        dizzy: 0, score: 0, gamepad: null,
+      };
+    }
+
+    // Unicorn 1 is on A/D/W and unicorn 2 on the arrows; controllers take unicorns in order,
+    // and unicorns 3 and 4 only appear once a third and fourth controller join
+    const unicorns = [
+      makeUnicorn('#FFE3F0', '#FF4FA0', 2, { left: 'KeyA', right: 'KeyD', jump: 'KeyW' }),
+      makeUnicorn('#E3F4FF', '#2F9BFF', 5, { left: 'ArrowLeft', right: 'ArrowRight', jump: 'ArrowUp' }),
+      makeUnicorn('#FFF6D6', '#FFB300', 0, {}),
+      makeUnicorn('#EFE6FF', '#9C5CFF', 7, {}),
+    ];
+    const KEYBOARD_UNICORNS = 2;
+    let activeCount = KEYBOARD_UNICORNS;
+    const activeUnicorns = () => unicorns.slice(0, activeCount);
+    let started = false; // the course waits until somebody presses something
+
+    // A new unicorn starts in the empty lane furthest from everyone else
+    function freeLane() {
+      const taken = activeUnicorns().map(u => u.lane);
+      let best = 0;
+      let bestGap = -1;
+      for (let lane = 0; lane < LANES; lane++) {
+        const gap = Math.min(...taken.map(t => Math.abs(t - lane)));
+        if (gap > bestGap) {
+          best = lane;
+          bestGap = gap;
+        }
+      }
+      return best;
+    }
+
+    // --- Course ---
+    let items = []; // prizes and obstacles: { lane, z, emoji, kind: 'prize' | 'obstacle', h, met }
+    let scenery = [];
+    let clouds = [];
+    let distance = 0;
+    let nextRowAt = 0;
+    let nextSceneryAt = 0;
+
+    const rand = (min, max) => min + Math.random() * (max - min);
+    const pick = list => list[Math.floor(Math.random() * list.length)];
+
+    // Each row gives every lane the same chances, so no lane is better than another
+    function addRow(z) {
+      for (let lane = 0; lane < LANES; lane++) {
+        const roll = Math.random();
+        if (roll < 0.14) {
+          items.push({ lane, z, emoji: pick(OBSTACLES), kind: 'obstacle', h: 0, met: new Set() });
+          // Sometimes there's a floating prize for jumping over it
+          if (Math.random() < 0.5) items.push({ lane, z, emoji: pick(PRIZES), kind: 'prize', h: 1.4, met: new Set() });
+        } else if (roll < 0.40) {
+          const emoji = Math.random() < 0.06 ? pick(RARE_PRIZES) : pick(PRIZES);
+          items.push({ lane, z, emoji, kind: 'prize', h: 0.45, met: new Set() });
+        }
+      }
+    }
+
+    function addScenery(z) {
+      for (const side of [-1, 1]) {
+        if (Math.random() < 0.3) continue;
+        const x = side * (LANES / 2 + rand(0.8, 5));
+        scenery.push({ x, z, emoji: pick(SCENERY), size: rand(0.9, 1.6) });
+      }
+    }
+
+    function makeClouds() {
+      for (let i = 0; i < 6; i++) clouds.push({ x: Math.random(), y: rand(0.05, 0.6), w: rand(0.08, 0.16), speed: rand(0.00003, 0.00008) });
+    }
+
+    // Fill the course ahead so it doesn't start empty
+    function fillCourse() {
+      for (let z = 8; z < Z_FAR; z += ROW_SPACING) addRow(z);
+      for (let z = -1; z < Z_FAR; z += SCENERY_SPACING) addScenery(z);
+      nextRowAt = ROW_SPACING;
+      nextSceneryAt = SCENERY_SPACING;
+    }
+
+    // --- Effects ---
+    let particles = []; // in world space, so they stay with the unicorn that made them
+    let popups = [];
+
+    function collectEffect(u, item) {
+      const colours = [u.mane, '#FFD700', '#FFFFFF'];
+      for (let i = 0; i < 16; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = rand(0.02, 0.06);
+        particles.push({
+          x: u.x, z: u.z, h: item.h,
+          vx: Math.cos(angle) * speed, vh: Math.sin(angle) * speed,
+          life: 1, colour: colours[i % colours.length],
+        });
+      }
+      popups.push({ x: u.x, z: u.z, h: item.h + 0.3, emoji: item.emoji, colour: u.mane, life: 1 });
+    }
+
+    // --- Input ---
+    const keysDown = new Set();
+
+    window.addEventListener('keydown', (e) => {
+      const used = activeUnicorns().some(u => Object.values(u.keys).includes(e.code));
+      if (!used) return;
+      e.preventDefault();
+      unlockAudio();
+      keysDown.add(e.code);
+    });
+    window.addEventListener('keyup', (e) => keysDown.delete(e.code));
+    window.addEventListener('blur', () => keysDown.clear());
+
+    // Controllers join on any button press (browsers hide them until then anyway),
+    // taking the next unicorn without a controller
+    function joinGamepads() {
+      for (const pad of navigator.getGamepads()) {
+        if (!pad || unicorns.some(u => u.gamepad === pad.index)) continue;
+        if (!pad.buttons.some(b => b.pressed)) continue;
+        const u = unicorns.find(u => u.gamepad === null);
+        if (!u) continue;
+        const index = unicorns.indexOf(u);
+        if (index >= activeCount) {
+          u.lane = freeLane();
+          u.x = laneX(u.lane);
+          activeCount = index + 1;
+        }
+        u.gamepad = pad.index;
+        unlockAudio();
+      }
+    }
+
+    window.addEventListener('gamepaddisconnected', (e) => {
+      const u = unicorns.find(u => u.gamepad === e.gamepad.index);
+      if (u) u.gamepad = null;
+    });
+
+    function readInput(u) {
+      const input = {
+        left: keysDown.has(u.keys.left),
+        right: keysDown.has(u.keys.right),
+        jump: keysDown.has(u.keys.jump),
+      };
+      const pad = u.gamepad !== null ? navigator.getGamepads()[u.gamepad] : null;
+      if (pad) {
+        const stick = pad.axes[0] ?? 0;
+        input.left ||= stick < -STICK_DEADZONE || !!pad.buttons[GAMEPAD_LEFT]?.pressed;
+        input.right ||= stick > STICK_DEADZONE || !!pad.buttons[GAMEPAD_RIGHT]?.pressed;
+        input.jump ||= !!pad.buttons[GAMEPAD_A]?.pressed || !!pad.buttons[GAMEPAD_UP]?.pressed;
+      }
+      return input;
+    }
+
+    // --- Update ---
+    function updateUnicorn(u) {
+      const input = readInput(u);
+      if (input.left || input.right || input.jump) {
+        started = true;
+        hintEl.style.opacity = 0;
+      }
+
+      // One lane per press, so holding the stick doesn't send you flying to the edge
+      const move = input.left ? -1 : input.right ? 1 : null;
+      if (move !== null && move !== u.moveWasHeld) u.lane = Math.max(0, Math.min(LANES - 1, u.lane + move));
+      u.moveWasHeld = move;
+      u.x += (laneX(u.lane) - u.x) * LANE_EASE;
+
+      const onGround = u.y <= 0;
+      if (input.jump && !u.jumpWasHeld && onGround) {
+        u.vy = JUMP_SPEED;
+        playSound(JUMP_SOUND);
+      }
+      u.jumpWasHeld = input.jump;
+      u.vy -= GRAVITY;
+      u.y = Math.max(0, u.y + u.vy);
+      if (u.y === 0) u.vy = 0;
+
+      u.prevZ = u.z;
+      if (u.returning) {
+        u.z = Math.max(0, u.z - RETURN_SPEED);
+        if (u.z === 0) u.returning = false;
+      } else {
+        if (u.dizzy > 0) u.dizzy--;
+        if (started) u.z = Math.min(MAX_AHEAD, u.z + CREEP_SPEED);
+      }
+    }
+
+    // Checks what each unicorn meets as an item goes past where it is on the track.
+    // Each unicorn meets each item at most once, even after sliding back past it.
+    function meet(item, prevZ) {
+      const passing = activeUnicorns().filter(u =>
+        !item.met.has(u) && prevZ > u.prevZ && item.z <= u.z);
+      passing.forEach(u => item.met.add(u));
+      const inLane = passing.filter(u => Math.abs(u.x - laneX(item.lane)) <= HIT_WIDTH);
+      if (item.kind === 'obstacle') {
+        for (const u of inLane) {
+          if (u.y >= OBSTACLE_HEIGHT || u.dizzy > 0 || u.returning) continue;
+          u.dizzy = DIZZY_FRAMES;
+          u.returning = true;
+          playSound(BONK_SOUND);
+        }
+        return false;
+      }
+      const reachable = inLane.filter(u => item.h > 1 ? u.y > HIGH_PRIZE_REACH : u.y < 1.2);
+      if (!reachable.length) return false;
+      // Unicorns sharing a lane take turns at random, so player 1 doesn't always win
+      const u = pick(reachable);
+      u.score++;
+      playSound(SOUNDS[item.emoji]);
+      collectEffect(u, item);
+      return true;
+    }
+
+    function update() {
+      joinGamepads();
+      activeUnicorns().forEach(updateUnicorn);
+      if (!started) return;
+
+      distance += RUN_SPEED;
+      items = items.filter(item => {
+        const prevZ = item.z;
+        item.z -= RUN_SPEED;
+        if (meet(item, prevZ)) return false;
+        return item.z > -1;
+      });
+      scenery.forEach(s => s.z -= RUN_SPEED);
+      scenery = scenery.filter(s => s.z > -2);
+      if (distance >= nextRowAt) {
+        addRow(Z_FAR);
+        nextRowAt += ROW_SPACING;
+      }
+      if (distance >= nextSceneryAt) {
+        addScenery(Z_FAR);
+        nextSceneryAt += SCENERY_SPACING;
+      }
+
+      particles.forEach(p => {
+        p.x += p.vx;
+        p.h += p.vh;
+        p.life -= 0.03;
+      });
+      particles = particles.filter(p => p.life > 0);
+      popups.forEach(p => {
+        p.h += 0.02;
+        p.life -= 0.025;
+      });
+      popups = popups.filter(p => p.life > 0);
+      clouds.forEach(c => c.x = (c.x + c.speed * 10) % 1.2);
+    }
+
+    // --- Drawing ---
+    let W = 0;
+    let H = 0;
+    let nearScale = 1; // screen pixels per world unit where the unicorns run
+    let horizon = 0;
+    let frame = 0;
+
+    function resize() {
+      const dpr = window.devicePixelRatio || 1;
+      W = canvas.width = Math.round(window.innerWidth * dpr);
+      H = canvas.height = Math.round(window.innerHeight * dpr);
+      nearScale = Math.min(0.92 * W / LANES, 0.55 * H / CAM_HEIGHT);
+      horizon = 0.88 * H - CAM_HEIGHT * nearScale;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Simple perspective: things further away are smaller and closer to the horizon
+    function project(x, z, h) {
+      const s = nearScale * CAM_BACK / (z + CAM_BACK);
+      return { x: W / 2 + x * s, y: horizon + (CAM_HEIGHT - h) * s, s };
+    }
+
+    function drawSky() {
+      const sky = ctx.createLinearGradient(0, 0, 0, horizon);
+      sky.addColorStop(0, '#6EC6FF');
+      sky.addColorStop(1, '#D6F0FF');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, W, horizon + 1);
+
+      ctx.fillStyle = '#FFF59D';
+      ctx.beginPath();
+      ctx.arc(W * 0.82, horizon * 0.35, H * 0.06, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+      for (const c of clouds) {
+        const x = (c.x - 0.1) * W;
+        const y = c.y * horizon;
+        const w = c.w * W;
+        for (const [dx, dy, r] of [[0, 0, 0.3], [0.25, -0.12, 0.28], [0.5, 0, 0.3], [0.25, 0.08, 0.3]]) {
+          ctx.beginPath();
+          ctx.arc(x + dx * w, y + dy * w, r * w, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Rolling hills along the horizon
+      ctx.fillStyle = '#9CCC65';
+      ctx.beginPath();
+      ctx.moveTo(0, horizon + 1);
+      for (let x = 0; x <= W; x += W / 60) {
+        ctx.lineTo(x, horizon - (Math.sin(x / W * 9) * 0.5 + 0.6) * H * 0.04);
+      }
+      ctx.lineTo(W, horizon + 1);
+      ctx.fill();
+      ctx.fillStyle = '#7CB342';
+      ctx.fillRect(0, horizon, W, H - horizon);
+    }
+
+    function drawTrack() {
+      const near = -CAM_BACK + 0.4;
+      for (let lane = 0; lane < LANES; lane++) {
+        const left = laneX(lane) - 0.5;
+        const right = laneX(lane) + 0.5;
+        const a = project(left, near, 0);
+        const b = project(right, near, 0);
+        const c = project(right, Z_FAR, 0);
+        const d = project(left, Z_FAR, 0);
+        ctx.fillStyle = LANE_COLOURS[lane];
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineTo(c.x, c.y);
+        ctx.lineTo(d.x, d.y);
+        ctx.fill();
+      }
+
+      // Bands across the track that rush by to show the speed
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      const offset = distance % 2;
+      for (let z = 2 - offset; z < Z_FAR; z += 2) {
+        const a = project(-LANES / 2, z, 0);
+        const b = project(LANES / 2, z, 0);
+        const c = project(LANES / 2, z + 0.3, 0);
+        const d = project(-LANES / 2, z + 0.3, 0);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineTo(c.x, c.y);
+        ctx.lineTo(d.x, d.y);
+        ctx.fill();
+      }
+
+      // White lines between the lanes
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+      for (let i = 0; i <= LANES; i++) {
+        const x = i - LANES / 2;
+        const a = project(x, near, 0);
+        const b = project(x, Z_FAR, 0);
+        ctx.lineWidth = i === 0 || i === LANES ? 6 : 2;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    }
+
+    // Things fade in out of the distance rather than popping up
+    const fade = z => Math.max(0, Math.min(1, (Z_FAR - z) / 6));
+
+    function drawEmoji(emoji, x, z, h, size) {
+      const p = project(x, z, h);
+      ctx.globalAlpha = fade(z);
+      // Chrome draws emoji with the fill colour's transparency, so it must be solid
+      ctx.fillStyle = '#000';
+      ctx.font = `${size * p.s}px serif`;
+      ctx.fillText(emoji, p.x, p.y - size * p.s * 0.45);
+      ctx.globalAlpha = 1;
+    }
+
+    function drawItem(item) {
+      const x = laneX(item.lane);
+      if (item.kind === 'obstacle') {
+        drawEmoji(item.emoji, x, item.z, 0, 0.85);
+        return;
+      }
+      // Prizes bob and cast a little shadow
+      const bob = Math.sin(frame * 0.08 + item.lane + item.z) * 0.06;
+      const shadow = project(x, item.z, 0);
+      ctx.fillStyle = `rgba(0, 0, 0, ${0.12 * fade(item.z)})`;
+      ctx.beginPath();
+      ctx.ellipse(shadow.x, shadow.y, 0.2 * shadow.s, 0.06 * shadow.s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      drawEmoji(item.emoji, x, item.z, item.h - 0.25 + bob, 0.55);
+    }
+
+    // A unicorn seen from behind: tail, round body, head with ears, mane and a golden horn
+    function drawUnicorn(u) {
+      const ground = project(u.x, u.z, 0);
+      const s = ground.s;
+      const gallop = u.y === 0 && started ? Math.sin(frame * 0.4) : 0;
+      const wobble = u.dizzy ? Math.sin(u.dizzy * 0.5) * 0.15 : 0;
+      const baseY = ground.y - u.y * s;
+
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+      ctx.beginPath();
+      ctx.ellipse(ground.x, ground.y, 0.3 * s / (1 + u.y), 0.08 * s / (1 + u.y), 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(ground.x, baseY);
+      ctx.rotate(wobble);
+
+      // Legs
+      ctx.fillStyle = u.coat;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
+      ctx.lineWidth = Math.max(1, s * 0.015);
+      for (const [lx, phase] of [[-0.17, 1], [-0.06, -1], [0.06, 1], [0.17, -1]]) {
+        const lift = Math.max(0, gallop * phase) * 0.08;
+        ctx.beginPath();
+        ctx.roundRect((lx - 0.04) * s, -0.32 * s, 0.08 * s, (0.32 - lift) * s, 0.03 * s);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Body
+      ctx.beginPath();
+      ctx.ellipse(0, -0.45 * s, 0.3 * s, 0.22 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Head and ears, peeking up over the back
+      const headY = -0.78 * s + gallop * 0.02 * s;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(side * 0.07 * s, headY - 0.1 * s);
+        ctx.lineTo(side * 0.13 * s, headY - 0.25 * s);
+        ctx.lineTo(side * 0.15 * s, headY - 0.08 * s);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(0, headY, 0.15 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Horn
+      ctx.fillStyle = '#FFD54F';
+      ctx.beginPath();
+      ctx.moveTo(-0.04 * s, headY - 0.12 * s);
+      ctx.lineTo(0, headY - 0.36 * s);
+      ctx.lineTo(0.04 * s, headY - 0.12 * s);
+      ctx.fill();
+      ctx.stroke();
+
+      // Mane down the back of the head and neck
+      ctx.fillStyle = u.mane;
+      ctx.beginPath();
+      ctx.ellipse(0, headY + 0.05 * s, 0.07 * s, 0.2 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Swishing tail
+      const swish = Math.sin(frame * 0.15) * 0.08;
+      ctx.strokeStyle = u.mane;
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 0.09 * s;
+      ctx.beginPath();
+      ctx.moveTo(0, -0.5 * s);
+      ctx.quadraticCurveTo((0.12 + swish) * s, -0.35 * s, swish * 2 * s, -0.12 * s);
+      ctx.stroke();
+
+      // Dizzy stars after a bump
+      if (u.dizzy) {
+        ctx.font = `${0.18 * s}px serif`;
+        for (let i = 0; i < 3; i++) {
+          const angle = u.dizzy * 0.2 + i * Math.PI * 2 / 3;
+          ctx.fillText('⭐', Math.cos(angle) * 0.25 * s, headY - 0.35 * s + Math.sin(angle) * 0.06 * s);
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawEffects() {
+      for (const p of particles) {
+        const q = project(p.x, p.z, p.h);
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.fillStyle = p.colour;
+        ctx.beginPath();
+        ctx.arc(q.x, q.y, 0.04 * q.s * p.life + 1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const p of popups) {
+        const q = project(p.x, p.z, p.h);
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.font = `${(0.5 + (1 - p.life) * 0.4) * q.s}px serif`;
+        ctx.fillStyle = '#000';
+        ctx.fillText(p.emoji, q.x, q.y);
+        ctx.font = `bold ${0.35 * q.s}px 'Segoe UI', sans-serif`;
+        ctx.fillStyle = p.colour;
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 0.06 * q.s;
+        ctx.strokeText('+1', q.x + 0.4 * q.s, q.y - 0.3 * q.s);
+        ctx.fillText('+1', q.x + 0.4 * q.s, q.y - 0.3 * q.s);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Scores along the top, each with its unicorn's colour
+    function drawScores() {
+      const list = activeUnicorns();
+      const size = H * 0.045;
+      const hgt = size * 1.4;
+      const slot = W / list.length;
+      ctx.font = `bold ${size}px 'Segoe UI', sans-serif`;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      list.forEach((u, i) => {
+        const label = `${u.score}${u.gamepad !== null ? ' 🎮' : ''}`;
+        const w = ctx.measureText(label).width + size * 1.6;
+        const x = slot * (i + 0.5) - w / 2;
+        const y = H * 0.02;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, hgt, hgt / 2);
+        ctx.fill();
+        ctx.fillStyle = u.mane;
+        ctx.beginPath();
+        ctx.arc(x + size * 0.75, y + hgt / 2, size * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#333';
+        ctx.fillText(label, x + size * 1.3, y + hgt / 2);
+      });
+    }
+
+    function draw() {
+      drawSky();
+      drawTrack();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      // Furthest things first, so nearer ones are drawn over them
+      const things = [
+        ...scenery.map(s => ({ z: s.z, draw: () => drawEmoji(s.emoji, s.x, s.z, 0, s.size) })),
+        ...items.map(item => ({ z: item.z + (item.kind === 'prize' ? -0.01 : 0), draw: () => drawItem(item) })),
+        ...activeUnicorns().map(u => ({ z: u.z, draw: () => drawUnicorn(u) })),
+      ].filter(t => t.z > -CAM_BACK + 0.5);
+      things.sort((a, b) => b.z - a.z);
+      for (const t of things) {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        t.draw();
+      }
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawEffects();
+      drawScores();
+    }
+
+    // --- Loop ---
+    let lastTime = null;
+    let stepTimer = 0;
+
+    function loop(time) {
+      const dt = lastTime === null ? 0 : Math.min(100, time - lastTime);
+      lastTime = time;
+      stepTimer += dt;
+      while (stepTimer >= STEP_MS) {
+        stepTimer -= STEP_MS;
+        frame++;
+        update();
+      }
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    makeClouds();
+    fillCourse();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
