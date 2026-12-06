@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Make Your Own Game</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      min-height: 100vh;
+      font-family: ui-rounded, 'SF Pro Rounded', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      color: #2d2547;
+      background: linear-gradient(160deg, #ffe3f1 0%, #e6e9ff 45%, #dff7ff 100%);
+      background-attachment: fixed;
+    }
+    header { text-align: center; padding: 2.5rem 1rem 1rem; }
+    h1 {
+      font-size: clamp(2.2rem, 6vw, 3.6rem);
+      background: linear-gradient(90deg, #ff4d8d, #ff9f1c, #ffd60a, #2ec4b6, #4361ee, #9b5de5);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    header p { font-size: 1.2rem; margin-top: 0.5rem; }
+    .steps {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 0.6rem;
+      margin-top: 1.2rem; font-size: 0.95rem;
+    }
+    .steps span { background: #fff; border-radius: 999px; padding: 0.4rem 0.9rem; box-shadow: 0 2px 6px #0001; }
+
+    main {
+      display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 440px);
+      gap: 1.5rem; max-width: 1200px; margin: 0 auto; padding: 1rem 1rem 3rem;
+      align-items: start;
+    }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+
+    .toolbar { display: flex; gap: 0.6rem; margin-bottom: 1rem; flex-wrap: wrap; }
+    button { font: inherit; cursor: pointer; }
+    .big-btn {
+      border: none; border-radius: 999px; padding: 0.7rem 1.3rem; font-size: 1.05rem; font-weight: 700;
+      background: #fff; color: #2d2547; box-shadow: 0 3px 0 #0002; transition: transform 0.1s;
+    }
+    .big-btn:active { transform: translateY(2px); box-shadow: 0 1px 0 #0002; }
+    .big-btn.primary { background: linear-gradient(90deg, #ff4d8d, #9b5de5); color: #fff; }
+    .big-btn.claude { background: #d97757; color: #fff; }
+    .alt-open { font-size: 0.85rem; color: #6d6488; margin-top: 0.5rem; text-align: right; }
+    .alt-open a { color: #d97757; font-weight: 700; }
+    .alt-open a.disabled { opacity: 0.45; pointer-events: none; }
+    .big-btn[disabled], a.big-btn.disabled { opacity: 0.45; pointer-events: none; }
+    a.big-btn { text-decoration: none; display: inline-block; text-align: center; }
+
+    .card {
+      background: #fff; border-radius: 22px; padding: 1.2rem 1.3rem; margin-bottom: 1rem;
+      box-shadow: 0 4px 14px #4361ee14; animation: pop-in 0.25s ease-out;
+    }
+    @keyframes pop-in { from { opacity: 0; transform: scale(0.97); } }
+    .sentence { font-size: 1.35rem; font-weight: 700; line-height: 1.5; }
+    .blank {
+      display: inline-block; min-width: 6rem; padding: 0 0.3rem; text-align: center;
+      border-bottom: 3px dashed #9b5de5; color: #9b5de5;
+    }
+    .blank.filled { border-bottom-style: solid; }
+    .hint { font-size: 0.9rem; color: #6d6488; margin-top: 0.2rem; }
+    .chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.8rem; }
+    .chip {
+      border: 2px solid #e4def5; background: #faf8ff; border-radius: 999px;
+      padding: 0.45rem 0.9rem; font-size: 1rem;
+    }
+    .chip:hover { border-color: #9b5de5; }
+    .chip.on { background: #9b5de5; border-color: #9b5de5; color: #fff; }
+    .card input[type=text], .card textarea, .side input[type=text] {
+      font: inherit; font-size: 1rem; width: 100%; margin-top: 0.7rem;
+      border: 2px solid #e4def5; border-radius: 14px; padding: 0.6rem 0.8rem; background: #faf8ff;
+    }
+    .card textarea { min-height: 5rem; resize: vertical; }
+    .card input:focus, .card textarea:focus, .side input:focus { outline: none; border-color: #9b5de5; }
+    .name-row { display: flex; gap: 0.5rem; align-items: center; }
+    .name-row input { flex: 1; }
+    .name-row button { margin-top: 0.7rem; }
+
+    .side { position: sticky; top: 1rem; }
+    @media (max-width: 900px) { .side { position: static; } }
+    .side h2 { font-size: 1.3rem; margin-bottom: 0.3rem; }
+    #prompt {
+      width: 100%; min-height: 22rem; margin-top: 0.6rem; resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; line-height: 1.45;
+      border: 2px solid #e4def5; border-radius: 14px; padding: 0.8rem; background: #fbfaff; color: #2d2547;
+    }
+    .actions { display: flex; gap: 0.6rem; margin-top: 0.8rem; flex-wrap: wrap; }
+    .actions > * { flex: 1; }
+    .status { font-size: 0.9rem; min-height: 1.3rem; margin-top: 0.5rem; color: #6d6488; }
+    .status.warn { color: #c2185b; }
+    details { margin-top: 0.8rem; font-size: 0.92rem; }
+    summary { cursor: pointer; font-weight: 700; }
+    details p, details li { margin-top: 0.4rem; line-height: 1.45; }
+    details ul { padding-left: 1.2rem; }
+    code { background: #f1edfb; border-radius: 6px; padding: 0.05rem 0.35rem; font-size: 0.88em; }
+    .next li { cursor: pointer; }
+    .next li:hover { color: #9b5de5; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>🎮 Make Your Own Game</h1>
+    <p>Fill in the blanks, and we'll write the instructions for Claude Code to build your game.</p>
+    <div class="steps">
+      <span>1️⃣ Pick your answers</span>
+      <span>2️⃣ Open it in Claude, or copy the prompt</span>
+      <span>3️⃣ Press Enter and watch your game appear</span>
+      <span>4️⃣ Play it, then ask for changes!</span>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <div class="toolbar">
+        <button class="big-btn primary" id="surprise">🎲 Surprise me!</button>
+        <button class="big-btn" id="reset">🧽 Start again</button>
+      </div>
+      <div id="questions"></div>
+    </section>
+
+    <aside class="side">
+      <div class="card">
+        <h2>✨ Your prompt</h2>
+        <div class="hint">It writes itself as you answer. You can change the words here too.</div>
+        <textarea id="prompt" spellcheck="false"></textarea>
+        <div class="actions">
+          <button class="big-btn primary" id="copy">📋 Copy prompt</button>
+          <a class="big-btn claude" id="open">🚀 Open in Claude</a>
+        </div>
+        <div class="alt-open">Opens the Claude desktop app. Like the terminal better? <a id="open-cli">Open it in the terminal</a></div>
+        <div class="status" id="status"></div>
+
+        <details>
+          <summary>📁 Which folder should the terminal open in?</summary>
+          <p>In the Claude app you choose the folder on the new session page. For the terminal link, leave this empty to start in your home folder. Or type the full path of the folder where you keep your games, for example <code>/Users/you/games</code>.</p>
+          <input type="text" id="cwd" placeholder="/Users/you/games" spellcheck="false">
+        </details>
+
+        <details>
+          <summary>🙋 First time? Grown-ups read this</summary>
+          <ul>
+            <li>Install the <a href="https://code.claude.com/docs/en/desktop-quickstart" target="_blank" rel="noopener">Claude desktop app</a>, sign in and open the <strong>Code</strong> tab.</li>
+            <li>The 🚀 button opens a new Code session with the prompt typed in but <em>not sent</em>. Pick a folder for your games, read the prompt, then press Enter.</li>
+            <li>No luck with the button? Copy the prompt, start a new Code session and paste it in.</li>
+            <li>Using Claude Code in the terminal instead? Run <code>claude</code> once and send it a message, so your computer knows how to open the terminal link.</li>
+            <li>Claude will ask before it does things like creating files. That's a good moment to talk about what it's doing.</li>
+          </ul>
+        </details>
+
+        <details>
+          <summary>🔁 What to say next</summary>
+          <p>The first version is just the start. Play it, then tell Claude what to change, in your own words. Some ideas (click one to copy it):</p>
+          <ul class="next" id="next"></ul>
+        </details>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    // --- Answer options ---
+    // label: the words that go in the blank. emoji: shown on the chip only.
+    // prompt: extra detail added to the prompt when chosen.
+    const COLLECTABLES = [
+      { label: 'rainbows', emoji: '🌈' }, { label: 'stars', emoji: '⭐' }, { label: 'coins', emoji: '🪙' },
+      { label: 'sweets', emoji: '🍬' }, { label: 'hearts', emoji: '💖' }, { label: 'gems', emoji: '💎' },
+      { label: 'fruit', emoji: '🍓' }, { label: 'teddy bears', emoji: '🧸' }, { label: 'money bags', emoji: '💰' },
+      { label: 'cupcakes', emoji: '🧁' },
+    ];
+    const OBSTACLES = [
+      { label: 'nothing at all', emoji: '😌', prompt: 'There are no obstacles; it is all about collecting things.' },
+      { label: 'rocks and logs', emoji: '🪨' }, { label: 'grumpy clouds', emoji: '🌩️' },
+      { label: 'sleepy monsters', emoji: '👾' }, { label: 'buzzing bees', emoji: '🐝' },
+      { label: 'puddles of goo', emoji: '🟢' }, { label: 'spiky cacti', emoji: '🌵' },
+    ];
+
+    const QUESTIONS = [
+      {
+        id: 'type', text: 'I want to build a ___ game', required: true,
+        options: [
+          { label: 'platform', emoji: '🧗', prompt: 'The screen scrolls sideways as you run left and right and jump up onto platforms.' },
+          { label: 'flying', emoji: '🪽', prompt: 'The world scrolls past and you press a button to flap and fly upwards.' },
+          { label: 'running', emoji: '🏃', prompt: 'The character runs along by itself, and you move between lanes and jump.' },
+          { label: 'racing', emoji: '🏁', prompt: 'There is a finish line, and a podium at the end.' },
+          { label: 'snake', emoji: '🐍', prompt: 'Like classic snake: steer around the screen eating things and growing longer.' },
+          { label: 'catching', emoji: '🧺', prompt: 'Things fall from the sky and you move left and right to catch them.' },
+          { label: 'popping', emoji: '🎈', prompt: 'Things float up the screen and you pop them.' },
+          { label: 'maze', emoji: '🌀', prompt: 'Find your way through a maze to reach the end. Make a new maze each time.' },
+          { label: 'matching pairs', emoji: '🃏', prompt: 'It is a memory game: cards are face down, and you turn over two at a time to find the matching pairs.' },
+          { label: 'painting', emoji: '🎨', prompt: 'It is a painting toy: move a brush around a white canvas to make pictures. There is no winning or losing.' },
+          { label: 'learning', emoji: '🧠', prompt: 'There are questions to answer, with a fun reward for each right answer.' },
+        ],
+      },
+      {
+        id: 'hero', text: 'The main character is a ___', required: true,
+        options: [
+          { label: 'unicorn', emoji: '🦄' }, { label: 'knight', emoji: '🛡️' }, { label: 'dragon', emoji: '🐉' },
+          { label: 'friendly monster', emoji: '👹' }, { label: 'cat', emoji: '🐱' }, { label: 'puppy', emoji: '🐶' },
+          { label: 'robot', emoji: '🤖' }, { label: 'astronaut', emoji: '🧑‍🚀' }, { label: 'dinosaur', emoji: '🦖' },
+          { label: 'princess', emoji: '👸' }, { label: 'ninja', emoji: '🥷' }, { label: 'bunny', emoji: '🐰' },
+        ],
+      },
+      {
+        id: 'world', text: 'It takes place ___',
+        options: [
+          { label: 'in a rainbow meadow', emoji: '🌈' }, { label: 'in outer space', emoji: '🪐' },
+          { label: 'under the sea', emoji: '🐠' }, { label: 'in a jungle', emoji: '🌴' },
+          { label: 'in candy land', emoji: '🍭' }, { label: 'in a castle', emoji: '🏰' },
+          { label: 'on snowy mountains', emoji: '🏔️' }, { label: 'in a big city', emoji: '🏙️' },
+        ],
+      },
+
+      // Questions that depend on the kind of game
+      { id: 'collect', text: 'Along the way they collect ___', multi: true, options: COLLECTABLES,
+        when: a => has(a, 'type', 'platform', 'flying', 'running', 'maze') },
+      { id: 'platforms', text: 'They jump onto ___', when: a => has(a, 'type', 'platform'),
+        options: [
+          { label: 'fluffy clouds', emoji: '☁️' }, { label: 'tree branches', emoji: '🌳' },
+          { label: 'candy blocks', emoji: '🍫' }, { label: 'floating islands', emoji: '🏝️' },
+          { label: 'bouncy mushrooms', emoji: '🍄' },
+        ] },
+      { id: 'obstacles', text: 'Watch out for ___', multi: true, options: OBSTACLES,
+        when: a => has(a, 'type', 'platform', 'flying', 'running', 'racing') },
+      { id: 'rivals', text: 'They race against ___', when: a => has(a, 'type', 'racing'),
+        options: [
+          { label: 'each other', emoji: '👫' }, { label: 'computer racers', emoji: '🤖' },
+          { label: 'the clock', emoji: '⏱️' },
+        ] },
+      { id: 'speed', text: 'To go faster you ___', when: a => has(a, 'type', 'racing'),
+        options: [
+          { label: 'press the button really fast', emoji: '👆' }, { label: 'steer around a twisty track', emoji: '🛣️' },
+          { label: 'grab speed boosts', emoji: '⚡' },
+        ] },
+      { id: 'eat', text: 'The snake gobbles up ___', multi: true, options: COLLECTABLES,
+        when: a => has(a, 'type', 'snake') },
+      { id: 'falling', text: 'They catch falling ___', multi: true, options: COLLECTABLES,
+        when: a => has(a, 'type', 'catching') },
+      { id: 'catcher', text: 'They catch them in a ___', when: a => has(a, 'type', 'catching'),
+        options: [
+          { label: 'basket', emoji: '🧺' }, { label: 'bucket', emoji: '🪣' },
+          { label: 'big hat', emoji: '🎩' }, { label: 'giant net', emoji: '🥅' },
+        ] },
+      { id: 'pop', text: 'They pop ___', multi: true, when: a => has(a, 'type', 'popping'),
+        options: [
+          { label: 'balloons', emoji: '🎈' }, { label: 'bubbles', emoji: '🫧' },
+          { label: 'fireworks', emoji: '🎆' }, { label: 'piñatas', emoji: '🪅' },
+        ] },
+      { id: 'goal', text: 'At the end of the maze there is ___', when: a => has(a, 'type', 'maze'),
+        options: [
+          { label: 'a treasure chest', emoji: '🪙' }, { label: 'a lost friend', emoji: '🤗' },
+          { label: 'a birthday cake', emoji: '🎂' }, { label: 'a magic door', emoji: '🚪' },
+        ] },
+      { id: 'cards', text: 'The cards have pictures of ___', when: a => has(a, 'type', 'matching pairs'),
+        options: [
+          { label: 'animals', emoji: '🐼' }, { label: 'fruit', emoji: '🍉' },
+          { label: 'vehicles', emoji: '🚒' }, { label: 'unicorns and rainbows', emoji: '🦄' },
+        ] },
+      { id: 'pairs', text: 'There are ___ pairs to find', when: a => has(a, 'type', 'matching pairs'),
+        options: [{ label: '4', emoji: '🙂' }, { label: '6', emoji: '😃' }, { label: '10', emoji: '🤯' }] },
+      { id: 'brushes', text: 'They can paint with ___', multi: true, when: a => has(a, 'type', 'painting'),
+        options: [
+          { label: 'rainbow colours', emoji: '🌈' }, { label: 'sparkly stars', emoji: '✨' },
+          { label: 'emoji stamps', emoji: '😺' }, { label: 'bubbles', emoji: '🫧' },
+          { label: 'a spray can', emoji: '💨' }, { label: 'a kaleidoscope mirror', emoji: '🪞' },
+        ] },
+      { id: 'subject', text: 'It helps them practise ___', when: a => has(a, 'type', 'learning'),
+        options: [
+          { label: 'adding up to 10', emoji: '➕' }, { label: 'times tables', emoji: '✖️' },
+          { label: 'reading letters', emoji: '🔤' }, { label: 'spelling words', emoji: '📝' },
+          { label: 'telling the time', emoji: '🕰️' }, { label: 'German words', emoji: '🇩🇪' },
+        ] },
+
+      // Questions for every game
+      { id: 'players', text: 'There will be ___',
+        options: [
+          { label: '1 player', emoji: '🙋' }, { label: '2 players', emoji: '👯' }, { label: 'up to 4 players', emoji: '👨‍👩‍👧‍👦' },
+        ] },
+      { id: 'device', text: 'They will play on ___',
+        options: [
+          { label: 'a computer keyboard', emoji: '⌨️' }, { label: 'a tablet or phone', emoji: '📱' },
+          { label: 'a TV with game controllers', emoji: '🎮' }, { label: 'a computer with a mouse', emoji: '🖱️' },
+        ] },
+      { id: 'age', text: 'The players are ___ years old',
+        options: [
+          { label: '3 to 5', emoji: '🧸', prompt: 'Keep it very simple: one or two buttons, big bright shapes, and no reading needed.' },
+          { label: '5 to 7', emoji: '🪁', prompt: 'Keep it simple, with big, clear graphics and very few words on screen.' },
+          { label: '7 to 10', emoji: '🚲', prompt: 'It can have a bit more challenge, but should still be easy to pick up.' },
+          { label: 'over 10', emoji: '🛹', prompt: 'It can be properly challenging.' },
+        ] },
+      { id: 'lose', text: 'When something goes wrong, ___', when: a => !has(a, 'type', 'painting'),
+        options: [
+          { label: 'nothing bad happens', emoji: '🌟', prompt: 'Nobody can lose: there is no game over. Bumping into something just makes you wobble for a moment.' },
+          { label: 'you lose a life', emoji: '❤️', prompt: 'You have three lives, and it should be easy enough that you rarely lose them all.' },
+          { label: 'it is game over', emoji: '💥', prompt: 'It is game over, and you try to beat your best score next time.' },
+        ] },
+      { id: 'extras', text: 'It should have ___', multi: true,
+        options: [
+          { label: 'sound effects', emoji: '🔊' }, { label: 'music', emoji: '🎵' }, { label: 'a score', emoji: '💯' },
+          { label: 'a timer', emoji: '⏱️' }, { label: 'confetti when you win', emoji: '🎉' },
+          { label: 'levels that get harder', emoji: '📈' }, { label: 'a high score it remembers', emoji: '🏆' },
+        ] },
+      { id: 'name', text: 'The game is called ___', input: 'name' },
+      { id: 'more', text: 'One more thing: ___', input: 'more',
+        hint: 'Anything else you want? Write it in your own words.' },
+    ];
+
+    const NEXT_IDEAS = [
+      "It's going too fast, slow it down a bit.",
+      "It's too hard. Make it so you can't lose.",
+      'Add more sound effects, and a happy sound when you collect something.',
+      'The characters are too see-through, make them brighter.',
+      'Make the player at the back go a little faster so nobody gets left behind.',
+      'Add a second player who uses W A S D.',
+      'Make it work with Xbox controllers.',
+      'Add a celebration with fireworks when you finish.',
+    ];
+
+    const MAX_PROMPT = 5000; // the most a claude-cli:// link can carry; kept for the desktop link too
+    const STORAGE_KEY = 'make-a-game';
+
+    // answers[id] is an array of labels; text answers are a string
+    let answers = {};
+    let otherOpen = {};
+
+    function has(a, id, ...labels) {
+      return (a[id] || []).some(v => labels.includes(v));
+    }
+
+    function visibleQuestions() {
+      return QUESTIONS.filter(q => !q.when || q.when(answers));
+    }
+
+    function joinWords(words) {
+      if (words.length <= 1) return words.join('');
+      return words.slice(0, -1).join(', ') + ' and ' + words[words.length - 1];
+    }
+
+    function answerText(q) {
+      const v = answers[q.id];
+      if (q.input) return (v || '').trim();
+      return joinWords(v || []);
+    }
+
+    // --- Rendering the questions ---
+    const questionsEl = document.getElementById('questions');
+
+    function render() {
+      questionsEl.innerHTML = '';
+      for (const q of visibleQuestions()) questionsEl.appendChild(renderQuestion(q));
+      updatePrompt();
+      save();
+    }
+
+    function renderQuestion(q) {
+      const card = document.createElement('div');
+      card.className = 'card';
+
+      const sentence = document.createElement('div');
+      sentence.className = 'sentence';
+      const [before, after] = q.text.split('___');
+      const blank = document.createElement('span');
+      const filled = answerText(q);
+      blank.className = 'blank' + (filled ? ' filled' : '');
+      blank.textContent = filled || ' ';
+      sentence.append(before, blank, after);
+      card.appendChild(sentence);
+
+      if (q.hint) {
+        const hint = document.createElement('div');
+        hint.className = 'hint';
+        hint.textContent = q.hint;
+        card.appendChild(hint);
+      }
+
+      if (q.input === 'name') {
+        const row = document.createElement('div');
+        row.className = 'name-row';
+        const input = textInput(q, 'Type a name, or roll the dice');
+        const dice = document.createElement('button');
+        dice.className = 'big-btn';
+        dice.textContent = '🎲';
+        dice.title = 'Make up a name';
+        dice.onclick = () => { answers.name = randomName(); render(); };
+        row.append(input, dice);
+        card.appendChild(row);
+      } else if (q.input === 'more') {
+        const area = document.createElement('textarea');
+        area.value = answers[q.id] || '';
+        area.placeholder = 'e.g. The unicorn should leave a rainbow trail behind it';
+        area.oninput = () => { answers[q.id] = area.value; refreshBlank(blank, q); updatePrompt(); save(); };
+        card.appendChild(area);
+      } else {
+        card.appendChild(renderChips(q));
+        if (otherOpen[q.id]) {
+          const input = document.createElement('input');
+          input.type = 'text';
+          input.placeholder = 'Type your own idea and press Enter';
+          input.onkeydown = e => {
+            if (e.key === 'Enter' && input.value.trim()) {
+              choose(q, input.value.trim());
+              otherOpen[q.id] = false;
+              render();
+            }
+          };
+          card.appendChild(input);
+          setTimeout(() => input.focus());
+        }
+      }
+      return card;
+    }
+
+    function textInput(q, placeholder) {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = answers[q.id] || '';
+      input.placeholder = placeholder;
+      input.oninput = () => {
+        answers[q.id] = input.value;
+        refreshBlank(input.closest('.card').querySelector('.blank'), q);
+        updatePrompt();
+        save();
+      };
+      return input;
+    }
+
+    function refreshBlank(blank, q) {
+      const filled = answerText(q);
+      blank.textContent = filled || ' ';
+      blank.classList.toggle('filled', !!filled);
+    }
+
+    function renderChips(q) {
+      const chips = document.createElement('div');
+      chips.className = 'chips';
+      const chosen = answers[q.id] || [];
+      // Show the built-in options, plus any of the player's own ideas
+      const own = chosen.filter(v => !q.options.some(o => o.label === v)).map(label => ({ label, emoji: '💡' }));
+      for (const opt of [...q.options, ...own]) {
+        const chip = document.createElement('button');
+        chip.className = 'chip' + (chosen.includes(opt.label) ? ' on' : '');
+        chip.textContent = `${opt.emoji} ${opt.label}`;
+        chip.onclick = () => { choose(q, opt.label); render(); };
+        chips.appendChild(chip);
+      }
+      const other = document.createElement('button');
+      other.className = 'chip';
+      other.textContent = '✏️ something else…';
+      other.onclick = () => { otherOpen[q.id] = true; render(); };
+      chips.appendChild(other);
+      return chips;
+    }
+
+    function choose(q, label) {
+      const chosen = answers[q.id] || [];
+      if (q.multi) {
+        answers[q.id] = chosen.includes(label) ? chosen.filter(v => v !== label) : [...chosen, label];
+      } else {
+        answers[q.id] = chosen[0] === label ? [] : [label];
+      }
+    }
+
+    // --- Building the prompt ---
+    function optionPrompt(q) {
+      return (answers[q.id] || [])
+        .map(label => q.options && q.options.find(o => o.label === label))
+        .filter(o => o && o.prompt)
+        .map(o => o.prompt);
+    }
+
+    function article(word) {
+      return /^[aeiou]/i.test(word) ? 'an' : 'a';
+    }
+
+    function folderName() {
+      const base = answerText(byId('name')) ||
+        [answerText(byId('hero')), answerText(byId('type'))].filter(Boolean).join(' ') || 'my game';
+      return base.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'my-game';
+    }
+
+    function byId(id) { return QUESTIONS.find(q => q.id === id); }
+
+    function controlsText() {
+      const players = (answers.players || [])[0];
+      const device = (answers.device || [])[0];
+      const count = players === '2 players' ? 2 : players === 'up to 4 players' ? 4 : 1;
+      if (!device) return '';
+      if (device === 'a computer keyboard') {
+        if (count === 1) return 'Controls: use the arrow keys and the space bar.';
+        return 'Controls: player 1 uses W A S D and player 2 uses the arrow keys.' +
+          (count > 2 ? ' (A keyboard only fits two players, so it is two players here.)' : '');
+      }
+      if (device === 'a tablet or phone') {
+        return 'Controls: big touch buttons or tapping and swiping, so it works on a phone or tablet. ' +
+          'Stop the page from scrolling, zooming or selecting text while playing.' +
+          (count > 1 ? ' Use multi-touch so each player has their own part of the screen.' : '');
+      }
+      if (device === 'a TV with game controllers') {
+        return `Controls: Xbox controllers using the Gamepad API. Every controller that is connected adds a player, up to ${count}. ` +
+          'Pressing a button on a controller joins the game. With no controllers, fall back to the keyboard ' +
+          '(W A S D for player 1, arrow keys for player 2). Make everything big enough to see from the sofa.';
+      }
+      if (device === 'a computer with a mouse') {
+        return 'Controls: use the mouse or trackpad.' +
+          (count > 1 ? ' Players take turns, since there is only one mouse.' : '');
+      }
+      return `Controls: they will play on ${device}.`;
+    }
+
+    function buildPrompt() {
+      const visible = visibleQuestions();
+      const lines = [];
+      const name = answerText(byId('name'));
+      const type = answerText(byId('type'));
+      const hero = answerText(byId('hero'));
+
+      let opening = `I want to build ${type ? `${article(type)} ${type}` : 'a'} game`;
+      if (name) opening += ` called "${name}"`;
+      lines.push(opening + '.');
+      lines.push(...optionPrompt(byId('type')));
+      if (hero) lines.push(`The main character is ${article(hero)} ${hero}.`);
+
+      // Every other answered question becomes its own madlib sentence
+      const skip = ['type', 'hero', 'name', 'more', 'players', 'device'];
+      for (const q of visible) {
+        if (skip.includes(q.id)) continue;
+        const text = answerText(q);
+        if (!text) continue;
+        lines.push(q.text.replace('___', text) + '.');
+        lines.push(...optionPrompt(q));
+      }
+
+      const players = answerText(byId('players'));
+      if (players) lines.push(`There will be ${players}.`);
+      const controls = controlsText();
+      if (controls) lines.push(controls);
+
+      const more = answerText(byId('more'));
+      if (more) lines.push('', more);
+
+      lines.push(
+        '',
+        'How to build it:',
+        `- Make a new folder called ${folderName()} and put the whole game in one index.html file inside it: ` +
+          'HTML, CSS and JavaScript together, with no libraries and no image or sound files to download. ' +
+          'Draw everything with canvas shapes or emoji, and make any sounds with the Web Audio API.',
+        '- Fill the whole browser window and resize with it.',
+        '- Start with a title screen that shows how to play, and finish with a play again button.',
+        '- Keep the speed the same on every screen (use a fixed time step).',
+        '- Make it bright, colourful and fun to look at.',
+        '- When it is ready, open it in my web browser so we can play it.',
+      );
+      return lines.join('\n');
+    }
+
+    // --- Prompt panel ---
+    const promptEl = document.getElementById('prompt');
+    const copyBtn = document.getElementById('copy');
+    const openBtn = document.getElementById('open');
+    const openCliLink = document.getElementById('open-cli');
+    const statusEl = document.getElementById('status');
+    const cwdEl = document.getElementById('cwd');
+
+    function isReady() {
+      return answerText(byId('type')) && answerText(byId('hero'));
+    }
+
+    function updatePrompt() {
+      promptEl.value = buildPrompt();
+      updateButtons();
+    }
+
+    function desktopLink() {
+      return 'claude://code/new?q=' + encodeURIComponent(promptEl.value);
+    }
+
+    function terminalLink() {
+      let url = 'claude-cli://open?q=' + encodeURIComponent(promptEl.value);
+      const cwd = cwdEl.value.trim();
+      if (cwd) url += '&cwd=' + encodeURIComponent(cwd);
+      return url;
+    }
+
+    function updateButtons() {
+      const ready = isReady();
+      const tooLong = promptEl.value.length > MAX_PROMPT;
+      copyBtn.disabled = !ready;
+      openBtn.classList.toggle('disabled', !ready || tooLong);
+      openCliLink.classList.toggle('disabled', !ready || tooLong);
+      openBtn.href = desktopLink();
+      openCliLink.href = terminalLink();
+      statusEl.classList.toggle('warn', tooLong);
+      if (!ready) statusEl.textContent = 'Choose a kind of game and a main character to get started.';
+      else if (tooLong) statusEl.textContent = `The prompt is too long to open directly (${promptEl.value.length} of ${MAX_PROMPT} letters). Copy it instead.`;
+      else statusEl.textContent = '';
+    }
+
+    promptEl.addEventListener('input', updateButtons);
+    cwdEl.addEventListener('input', () => { updateButtons(); save(); });
+
+    copyBtn.onclick = async () => {
+      await navigator.clipboard.writeText(promptEl.value);
+      statusEl.classList.remove('warn');
+      statusEl.textContent = '✅ Copied! Paste it into Claude Code.';
+    };
+
+    // --- Surprise me, names, reset ---
+    function pick(list) { return list[Math.floor(Math.random() * list.length)]; }
+
+    function randomName() {
+      const hero = answerText(byId('hero')) || 'Unicorn';
+      const words = hero.split(' ');
+      const heroWord = words[words.length - 1];
+      const adjective = pick(['Super', 'Magic', 'Mega', 'Sparkly', 'Brave', 'Rainbow', 'Turbo', 'Happy']);
+      const noun = pick(['Dash', 'Adventure', 'Quest', 'Party', 'Rush', 'Island', 'Jump', 'Explorer']);
+      return `${adjective} ${heroWord[0].toUpperCase()}${heroWord.slice(1)} ${noun}`;
+    }
+
+    document.getElementById('surprise').onclick = () => {
+      answers = {};
+      otherOpen = {};
+      // Keep going until every question that has appeared has an answer
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const q of visibleQuestions()) {
+          if (q.input || answers[q.id]) continue;
+          const opts = q.options.map(o => o.label);
+          if (q.multi) {
+            const shuffled = [...opts].sort(() => Math.random() - 0.5);
+            answers[q.id] = shuffled.slice(0, 1 + Math.floor(Math.random() * 3));
+          } else {
+            answers[q.id] = [pick(opts)];
+          }
+          changed = true;
+        }
+      }
+      // "nothing at all" doesn't go with real obstacles
+      if (answers.obstacles && answers.obstacles.length > 1) {
+        answers.obstacles = answers.obstacles.filter(v => v !== 'nothing at all');
+      }
+      answers.name = randomName();
+      render();
+    };
+
+    document.getElementById('reset').onclick = () => {
+      answers = {};
+      otherOpen = {};
+      render();
+    };
+
+    // --- Follow-up ideas ---
+    const nextEl = document.getElementById('next');
+    for (const idea of NEXT_IDEAS) {
+      const li = document.createElement('li');
+      li.textContent = `"${idea}"`;
+      li.onclick = async () => {
+        await navigator.clipboard.writeText(idea);
+        statusEl.classList.remove('warn');
+        statusEl.textContent = '✅ Copied that idea!';
+      };
+      nextEl.appendChild(li);
+    }
+
+    // --- Remember answers between visits ---
+    function save() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ answers, cwd: cwdEl.value }));
+    }
+
+    function load() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+        if (saved) { answers = saved.answers || {}; cwdEl.value = saved.cwd || ''; }
+      } catch { /* start fresh */ }
+    }
+
+    load();
+    render();
+  </script>
+</body>
+</html>
